@@ -1,0 +1,418 @@
+
+
+enum TxType { deposit, withdrawal, fee, interest, transferIn, transferOut }
+
+class Transaction {
+  final DateTime timestamp;
+  final TxType type;
+  final double amount;
+  final double postBalance;
+  final String memo;
+
+  const Transaction({
+    required this.timestamp,
+    required this.type,
+    required this.amount,
+    required this.postBalance,
+    this.memo = '',
+  });
+
+  @override
+  String toString() =>
+      '[${timestamp.toIso8601String()}] ${type.name.toUpperCase()} '
+      '${amount.toStringAsFixed(2)} -> balance: ${postBalance.toStringAsFixed(2)}'
+      '${memo.isNotEmpty ? " | $memo" : ""}';
+}
+
+//Abstraction + Encapsulation 
+
+abstract class BankAccount {
+  final String _accountNumber;
+  String _holderName;
+  double _balance;
+
+  final List<Transaction> _history = [];
+
+  BankAccount({
+    required String accountNumber,
+    required String holderName,
+    double initialBalance = 0.0,
+  })  : _accountNumber = accountNumber,
+        _holderName = holderName,
+        _balance = initialBalance {
+    if (_holderName.trim().isEmpty) {
+      throw ArgumentError('Holder name cannot be empty');
+    }
+    if (_balance < 0) {
+      throw ArgumentError('Initial balance cannot be negative');
+    }
+  }
+
+
+  String get accountNumber => _accountNumber;
+  String get holderName => _holderName;
+  set holderName(String value) {
+    final t = value.trim();
+    if (t.isEmpty) throw ArgumentError('Holder name cannot be empty');
+    _holderName = t;
+  }
+
+  double get balance => _balance;
+
+  List<Transaction> get history => List.unmodifiable(_history);
+
+
+  void deposit(double amount, {String memo = ''});
+  void withdraw(double amount, {String memo = ''});
+
+  void displayInfo() {
+    print('Account: $_accountNumber | Holder: $_holderName | '
+        'Type: ${runtimeType} | Balance: ${_format(_balance)}');
+  }
+
+
+  bool canDebit(double amount, {required double currentBalance}) {
+    return amount <= currentBalance; // default rule: no overdraft
+  }
+
+
+  void _credit(double amount, {TxType type = TxType.deposit, String memo = ''}) {
+    _ensurePositive(amount, 'credit/deposit');
+    _balance += amount;
+    _log(type, amount, memo);
+  }
+
+  void _debit(double amount,
+      {TxType type = TxType.withdrawal, String memo = ''}) {
+    _ensurePositive(amount, 'debit/withdraw');
+    if (!canDebit(amount, currentBalance: _balance)) {
+      throw StateError('Debit not permitted by account rules');
+    }
+    _balance -= amount;
+    _log(type, amount, memo);
+  }
+
+  void _fee(double amount, {String memo = 'Fee'}) {
+    _ensurePositive(amount, 'fee');
+    // fee must obey rules too
+    if (!canDebit(amount, currentBalance: _balance)) {
+      throw StateError('Fee would violate account rules');
+    }
+    _balance -= amount;
+    _log(TxType.fee, amount, memo);
+  }
+
+  void _log(TxType type, double amount, String memo) {
+    _history.add(Transaction(
+      timestamp: DateTime.now(),
+      type: type,
+      amount: amount,
+      postBalance: _balance,
+      memo: memo,
+    ));
+  }
+
+  String _format(double v) => v.toStringAsFixed(2);
+  void _ensurePositive(double v, String op) {
+    if (v <= 0) throw ArgumentError('Amount for $op must be > 0');
+  }
+}
+
+//Abstraction (interface): InterestBearing
+
+/// 3) Interface/abstract class for accounts that earn interest.
+abstract class InterestBearing {
+  /// Monthly interest rate, e.g., 0.02 == 2%
+  double get monthlyInterestRate;
+
+  /// Applies interest now (and records it).
+  void applyMonthlyInterest();
+}
+
+//2) Concrete Account Types
+
+
+class SavingsAccount extends BankAccount implements InterestBearing {
+  static const double minBalance = 500.0;
+  @override
+  final double monthlyInterestRate;
+  final int monthlyWithdrawalLimit;
+
+  int _withdrawalsThisMonth = 0;
+
+  SavingsAccount({
+    required super.accountNumber,
+    required super.holderName,
+    double initialBalance = 0.0,
+    this.monthlyInterestRate = 0.02,
+    this.monthlyWithdrawalLimit = 3,
+  }) : super(initialBalance: initialBalance);
+
+  void resetMonthlyCounters() => _withdrawalsThisMonth = 0;
+
+  @override
+  void deposit(double amount, {String memo = ''}) {
+    _credit(amount, memo: memo);
+  }
+
+  @override
+  void withdraw(double amount, {String memo = ''}) {
+    if (_withdrawalsThisMonth >= monthlyWithdrawalLimit) {
+      throw StateError('Savings withdrawal limit ($monthlyWithdrawalLimit) reached');
+    }
+
+    // simulate and enforce min balance post-withdrawal
+    if (!canDebit(amount, currentBalance: balance)) {
+      throw StateError('Insufficient funds');
+    }
+    final projected = balance - amount;
+    if (projected < minBalance) {
+      throw StateError('Cannot go below minimum balance of ${minBalance.toStringAsFixed(2)}');
+    }
+
+    _debit(amount, memo: memo);
+    _withdrawalsThisMonth++;
+  }
+
+  @override
+  bool canDebit(double amount, {required double currentBalance}) {
+    // obey base "no overdraft" rule; limit check is handled above with minBalance
+    return amount <= currentBalance;
+  }
+
+  @override
+  void applyMonthlyInterest() {
+    final interest = balance * monthlyInterestRate;
+    if (interest > 0) {
+      _credit(interest, type: TxType.interest, memo: 'Monthly interest (${(monthlyInterestRate * 100).toStringAsFixed(2)}%)');
+    }
+    resetMonthlyCounters();
+  }
+}
+
+/// CheckingAccount:
+
+class CheckingAccount extends BankAccount {
+  final double overdraftFee;
+
+  CheckingAccount({
+    required super.accountNumber,
+    required super.holderName,
+    double initialBalance = 0.0,
+    this.overdraftFee = 35.0,
+  }) : super(initialBalance: initialBalance);
+
+  @override
+  bool canDebit(double amount, {required double currentBalance}) {
+
+    return true;
+  }
+
+  @override
+  void deposit(double amount, {String memo = ''}) {
+    _credit(amount, memo: memo);
+  }
+
+  @override
+  void withdraw(double amount, {String memo = ''}) {
+    final pre = balance;
+    _debit(amount, memo: memo); // can go negative
+
+    final post = balance;
+    final crossedBelowZero = pre >= 0 && post < 0;
+    if (crossedBelowZero) {
+      // charge overdraft fee (this can push further negative)
+      _fee(overdraftFee, memo: 'Overdraft fee');
+    }
+  }
+}
+
+
+class PremiumAccount extends BankAccount implements InterestBearing {
+  static const double minBalance = 10000.0;
+  @override
+  final double monthlyInterestRate;
+
+  PremiumAccount({
+    required super.accountNumber,
+    required super.holderName,
+    double initialBalance = 0.0,
+    this.monthlyInterestRate = 0.05,
+  }) : super(initialBalance: initialBalance);
+
+  @override
+  void deposit(double amount, {String memo = ''}) {
+    _credit(amount, memo: memo);
+  }
+
+  @override
+  void withdraw(double amount, {String memo = ''}) {
+    if (!canDebit(amount, currentBalance: balance)) {
+      throw StateError('Insufficient funds');
+    }
+    final projected = balance - amount;
+    if (projected < minBalance) {
+      throw StateError('Cannot go below premium minimum balance of ${minBalance.toStringAsFixed(2)}');
+    }
+    _debit(amount, memo: memo);
+  }
+
+  @override
+  bool canDebit(double amount, {required double currentBalance}) {
+    // Allow only if amount <= currentBalance; minBalance enforced above.
+    return amount <= currentBalance;
+  }
+
+  @override
+  void applyMonthlyInterest() {
+    final interest = balance * monthlyInterestRate;
+    if (interest > 0) {
+      _credit(interest, type: TxType.interest, memo: 'Monthly interest (${(monthlyInterestRate * 100).toStringAsFixed(2)}%)');
+    }
+  }
+}
+
+class StudentAccount extends BankAccount {
+  static const double maxBalance = 5000.0;
+
+  StudentAccount({
+    required super.accountNumber,
+    required super.holderName,
+    double initialBalance = 0.0,
+  }) : super(initialBalance: initialBalance) {
+    if (initialBalance > maxBalance) {
+      throw ArgumentError('Initial balance can’t exceed ${maxBalance.toStringAsFixed(2)}');
+    }
+  }
+
+  @override
+  bool canDebit(double amount, {required double currentBalance}) {
+    return amount <= currentBalance; // no overdraft
+  }
+
+  @override
+  void deposit(double amount, {String memo = ''}) {
+    final projected = balance + amount;
+    if (projected > maxBalance) {
+      throw StateError('Deposit would exceed maximum balance of ${maxBalance.toStringAsFixed(2)}');
+    }
+    _credit(amount, memo: memo);
+  }
+
+  @override
+  void withdraw(double amount, {String memo = ''}) {
+    _debit(amount, memo: memo);
+  }
+}
+
+//4) Bank aggregate
+
+class Bank {
+  final Map<String, BankAccount> _accounts = {};
+
+  void addAccount(BankAccount account) {
+    if (_accounts.containsKey(account.accountNumber)) {
+      throw ArgumentError('Account number already exists: ${account.accountNumber}');
+    }
+    _accounts[account.accountNumber] = account;
+  }
+
+  BankAccount? find(String accountNumber) => _accounts[accountNumber];
+
+
+  void transfer({
+    required String from,
+    required String to,
+    required double amount,
+    String memo = 'Transfer',
+  }) {
+    final src = find(from);
+    final dst = find(to);
+    if (src == null || dst == null) {
+      throw ArgumentError('Invalid account(s) for transfer');
+    }
+
+    // Withdraw first; if it throws, nothing else happens.
+    src.withdraw(amount, memo: '$memo to $to');
+
+    // If withdraw succeeded, deposit to destination.
+    dst.deposit(amount, memo: '$memo from $from');
+
+    _logTransferMarkers(src, dst, amount, memo);
+  }
+
+  void _logTransferMarkers(BankAccount src, BankAccount dst, double amount, String memo) {
+    // purely informational entries (don’t change balance)
+    (src as dynamic)._log(TxType.transferOut, amount, memo); // inside same library
+    (dst as dynamic)._log(TxType.transferIn, amount, memo);
+  }
+
+  /// 2(b) Apply monthly interest to all interest-bearing accounts.
+  void applyMonthlyInterestToAll() {
+    for (final a in _accounts.values) {
+      if (a is InterestBearing) {
+        a.applyMonthlyInterest();
+      }
+    }
+  }
+
+  /// Resets month counters for accounts that have such logic (e.g., Savings).
+  void monthEndReset() {
+    for (final a in _accounts.values) {
+      if (a is SavingsAccount) {
+        a.resetMonthlyCounters();
+      }
+      // Premium has no counters to reset in our design.
+    }
+  }
+
+  /// Generates a simple report of all accounts and their latest balances.
+  void report() {
+    print('--- Bank Accounts Report ---');
+    for (final a in _accounts.values) {
+      a.displayInfo();
+    }
+    print('----------------------------');
+  }
+}
+
+//Demo
+
+void main() {
+  final bank = Bank();
+
+  final s = SavingsAccount(accountNumber: 'S-001', holderName: 'Pratik', initialBalance: 1200);
+  final c = CheckingAccount(accountNumber: 'C-002', holderName: 'Gautam', initialBalance: 100);
+  final p = PremiumAccount(accountNumber: 'P-003', holderName: 'Alice', initialBalance: 20000);
+  final st = StudentAccount(accountNumber: 'ST-004', holderName: 'Bob', initialBalance: 100);
+
+  bank.addAccount(s);
+  bank.addAccount(c);
+  bank.addAccount(p);
+  bank.addAccount(st);
+
+  bank.report();
+
+  s.withdraw(200, memo: 'ATM');
+  s.withdraw(200, memo: 'ATM');
+  s.withdraw(200, memo: 'ATM');
+  // s.withdraw(50); // would throw: limit reached (4th withdrawal)
+
+  c.withdraw(300, memo: 'Bill payment'); // crosses below 0 => overdraft fee charged
+
+  p.withdraw(5000, memo: 'Investment');  // must keep >= 10,000
+
+  st.deposit(4000, memo: 'Scholarship'); // ok
+  // st.deposit(2000); // would exceed 5,000 max -> throws
+
+  bank.transfer(from: 'P-003', to: 'S-001', amount: 1000, memo: 'Rebalance');
+
+  bank.applyMonthlyInterestToAll();
+  bank.report();
+
+  // Print one account’s history for inspection:
+  print('\n--- History S-001 ---');
+  for (final tx in s.history) {
+    print(tx);
+  }
+}
